@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>流式输出测试</title>
+    <style>
+        body { font-family: Arial, sans-serif; padding: 20px; }
+        #output { 
+            border: 1px solid #ccc; 
+            padding: 10px; 
+            min-height: 200px; 
+            white-space: pre-wrap;
+            background: #f9f9f9;
+        }
+        .status { 
+            padding: 10px; 
+            margin: 10px 0; 
+            border-radius: 5px;
+        }
+        .success { background-color: #d4edda; color: #155724; }
+        .error { background-color: #f8d7da; color: #721c24; }
+        .info { background-color: #d1ecf1; color: #0c5460; }
+        button { 
+            padding: 10px 20px; 
+            margin: 5px; 
+            font-size: 16px;
+            cursor: pointer;
+        }
+    </style>
+</head>
+<body>
+    <h1>🧪 流式输出测试页面</h1>
+    
+    <div class="status info" id="status">准备测试...</div>
+    
+    <button onclick="testCreateSession()">1. 测试创建会话</button>
+    <button onclick="testStreamOutput()">2. 测试流式输出</button>
+    <button onclick="clearOutput()">清空输出</button>
+    
+    <h3>输出内容:</h3>
+    <div id="output"></div>
+    
+    <h3>调试日志:</h3>
+    <div id="logs" style="font-family: monospace; font-size: 12px; color: #666;"></div>
+
+    <script>
+        let sessionId = null;
+        const output = document.getElementById('output');
+        const status = document.getElementById('status');
+        const logs = document.getElementById('logs');
+        
+        function log(message) {
+            const timestamp = new Date().toLocaleTimeString();
+            logs.innerHTML += `[${timestamp}] ${message}\n`;
+            logs.scrollTop = logs.scrollHeight;
+            console.log(message);
+        }
+        
+        function setStatus(message, type = 'info') {
+            status.className = `status ${type}`;
+            status.textContent = message;
+            log(`STATUS: ${message}`);
+        }
+        
+        function clearOutput() {
+            output.textContent = '';
+            logs.innerHTML = '';
+            setStatus('输出已清空');
+        }
+        
+        async function testCreateSession() {
+            try {
+                setStatus('正在创建会话...', 'info');
+                log('发送请求: POST /api/create_session');
+                
+                const response = await fetch('/api/create_session', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' }
+                });
+                
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+                }
+                
+                const data = await response.json();
+                sessionId = data.session_id;
+                
+                setStatus(`✅ 会话创建成功: ${sessionId.slice(0, 8)}...`, 'success');
+                log(`会话ID: ${sessionId}`);
+                output.textContent += `会话ID: ${sessionId}\n\n`;
+                
+            } catch (error) {
+                setStatus(`❌ 创建会话失败: ${error.message}`, 'error');
+                log(`ERROR: ${error.message}`);
+            }
+        }
+        
+        async function testStreamOutput() {
+            if (!sessionId) {
+                setStatus('请先创建会话', 'error');
+                return;
+            }
+            
+            try {
+                setStatus('正在测试流式输出...', 'info');
+                log('发送请求: POST /api/run_agent');
+                
+                output.textContent += '=== 开始流式输出测试 ===\n';
+                
+                const response = await fetch('/api/run_agent', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        task: '写一首关于AI的短诗',
+                        session_id: sessionId
+                    })
+                });
+                
+                if (!response.ok) {
+                    throw new Error(`HTTP ${response.status}: ${response.statusText}`);
+                }
+                
+                log('开始读取流式数据...');
+                const reader = response.body.getReader();
+                const decoder = new TextDecoder('utf-8');
+                let buffer = '';
+                let messageCount = 0;
+                
+                while (true) {
+                    const { done, value } = await reader.read();
+                    if (done) {
+                        log('流式数据读取完成');
+                        break;
+                    }
+                    
+                    buffer += decoder.decode(value, { stream: true });
+                    const lines = buffer.split('\n\n');
+                    buffer = lines.pop();
+                    
+                    for (const line of lines) {
+                        if (line.startsWith('data: ')) {
+                            try {
+                                const data = JSON.parse(line.slice(6));
+                                messageCount++;
+                                
+                                log(`消息 #${messageCount}: ${data.type} [${data.step_type || 'N/A'}]`);
+                                
+                                if (data.type === 'thinking_stream') {
+                                    // 立即显示每个字符
+                                    output.textContent += data.content;
+                                    output.scrollTop = output.scrollHeight;
+                                    log(`思考流: "${data.content}" (长度: ${data.content.length})`);
+                                } else if (data.type === 'step_start') {
+                                    output.textContent += `\n\n📝 开始 ${data.step_type}:\n`;
+                                } else if (data.type === 'step_complete') {
+                                    output.textContent += `\n✅ 完成 ${data.step_type}\n`;
+                                } else if (data.type === 'complete') {
+                                    output.textContent += '\n\n🎉 全部完成!\n';
+                                    setStatus(`✅ 流式输出测试完成，共收到 ${messageCount} 条消息`, 'success');
+                                    return;
+                                } else if (data.type === 'error') {
+                                    throw new Error(data.content);
+                                }
+                                
+                            } catch (e) {
+                                log(`解析消息失败: ${e.message}, 原始数据: ${line}`);
+                            }
+                        }
+                    }
+                }
+                
+            } catch (error) {
+                setStatus(`❌ 流式输出测试失败: ${error.message}`, 'error');
+                log(`ERROR: ${error.message}`);
+                output.textContent += `\n\n❌ 错误: ${error.message}\n`;
+            }
+        }
+        
+        // 页面加载完成后自动测试连接
+        window.onload = function() {
+            log('页面加载完成，准备开始测试');
+            setStatus('页面已加载，点击按钮开始测试');
+        };
+    </script>
+</body>
+</html>
