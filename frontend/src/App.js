@@ -1,5 +1,4 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { flushSync } from 'react-dom';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import './App.css';
@@ -15,6 +14,7 @@ function App() {
   const [selectedFile, setSelectedFile] = useState(null);
   const [showFilePanel, setShowFilePanel] = useState(false);
   const [currentThinking, setCurrentThinking] = useState({});
+  const thinkingContentRef = useRef({});
 
 
   const messagesEndRef = useRef(null);
@@ -29,9 +29,9 @@ function App() {
         let retries = 0;
         const maxRetries = 5;
         
-        while (retries < maxRetries) {
+        for (let attempt = 0; attempt < maxRetries; attempt++) {
           try {
-            const response = await fetch('/api/create_session', {
+            const response = await fetch('http://localhost:5001/api/create_session', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' }
             });
@@ -46,9 +46,8 @@ function App() {
             
             throw new Error(`HTTP ${response.status}: ${response.statusText}`);
           } catch (err) {
-            console.log(`尝试连接后端 (${retries + 1}/${maxRetries})...`);
+            console.log(`尝试连接后端 (${attempt + 1}/${maxRetries})...`);
             await new Promise(resolve => setTimeout(resolve, 2000));
-            retries++;
           }
         }
         
@@ -69,6 +68,22 @@ function App() {
   useEffect(() => {
     scrollToBottom();
   }, [messages, currentResponse]);
+
+  // Debug effect to track currentResponse changes
+  useEffect(() => {
+    console.log('🎯 currentResponse changed:', currentResponse);
+    console.log('🎯 currentResponse items with thinking_content:');
+    currentResponse.forEach((item, index) => {
+      if (item.thinking_content) {
+        console.log(`  [${index}] ${item.type} ${item.step_type}: ${item.thinking_content?.length} chars`);
+      }
+    });
+  }, [currentResponse]);
+
+  // Debug effect to track currentThinking changes  
+  useEffect(() => {
+    console.log('🧠 currentThinking changed:', currentThinking);
+  }, [currentThinking]);
 
   // 加载文件列表
   const loadFiles = async () => {
@@ -139,7 +154,10 @@ function App() {
     console.log('开始发送请求到 AI 助手...');
 
     try {
-      const response = await fetch('/api/run_agent', {
+      console.log('🔍 Making request to:', 'http://localhost:5001/api/run_agent');
+      console.log('🔍 Request body:', { task: currentInput, session_id: sessionId });
+      
+      const response = await fetch('http://localhost:5001/api/run_agent', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -152,10 +170,14 @@ function App() {
 
       if (!response.ok) {
         console.error('请求失败，状态码:', response.status);
+        console.error('🔍 Response headers:', response.headers);
+        console.error('🔍 Response status text:', response.statusText);
         const errorData = await response.json().catch(() => ({}));
         throw new Error(errorData.error || response.statusText);
       }
       
+      console.log('🔍 Response successful, headers:', response.headers);
+      console.log('🔍 Response content-type:', response.headers.get('content-type'));
       console.log('开始接收流式响应...');
 
       const reader = response.body.getReader();
@@ -164,112 +186,156 @@ function App() {
 
       while (true) {
         const { done, value } = await reader.read();
+        console.log('🔍 Stream read result:', { done, valueLength: value?.length });
         if (done) {
+          console.log('🔍 Stream ended');
           break;
         }
 
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split('\n\n');
-        buffer = lines.pop(); // 保留不完整的行
+        const chunk = decoder.decode(value, { stream: true });
+        console.log('🔍 Raw chunk received:', chunk);
+        buffer += chunk;
+        
+        // Split by double newlines to separate SSE messages
+        const messages = buffer.split('\n\n');
+        buffer = messages.pop(); // Keep the incomplete message
+        
+        console.log('🔍 Processing messages:', messages);
 
-        for (const line of lines) {
-          if (line.startsWith('data: ')) {
-            try {
-              const data = JSON.parse(line.slice(6));
-              console.log('收到消息:', data.type, data.content?.substring(0, 50) + '...');
-              
-              if (data.type === 'complete') {
-                setIsRunning(false);
-                setCurrentThinking({});
-                // 将当前响应添加到消息历史
-                setCurrentResponse(prev => {
-                  setMessages(msgs => [...msgs, {
-                    type: 'assistant',
-                    content: prev,
-                    timestamp: Date.now()
-                  }]);
-                  return [];
-                });
-                // 加载更新的文件列表
-                loadFiles();
-              } else if (data.type === 'error') {
-                setError(data.content);
-                setIsRunning(false);
-                setCurrentThinking({});
-              } else if (data.type === 'step_start') {
-                // 开始新步骤
-                console.log(`🚀 开始新步骤 [${data.step_type}]`);
-                setCurrentThinking(prev => ({
-                  ...prev,
-                  [data.step_type]: { content: '', status: 'thinking' }
-                }));
-                setCurrentResponse(prev => [...prev, data]);
-              } else if (data.type === 'thinking_stream') {
-                // 流式思考内容 - 强制立即更新
-                console.log(`🧠 收到思考流 [${data.step_type}]:`, `"${data.content}"`);
-                
-                const stepType = data.step_type;
-                
-                // 使用 flushSync 强制立即更新，不等待批处理
-                flushSync(() => {
-                  setCurrentThinking(prev => {
-                    const newContent = (prev[stepType]?.content || '') + data.content;
-                    console.log(`📝 累积内容 [${stepType}]:`, newContent.length, '字符');
+        for (const message of messages) {
+          if (message.trim()) {
+            console.log('🔍 Processing message:', message);
+            const lines = message.split('\n');
+            
+            for (const line of lines) {
+              console.log('🔍 Processing line:', line);
+              if (line.startsWith('data: ')) {
+                try {
+                  const jsonData = line.slice(6);
+                  console.log('🔍 JSON data to parse:', jsonData);
+                  const data = JSON.parse(jsonData);
+                  console.log('🔍 Parsed data:', data);
+                  console.log('收到消息:', data.type, data.content?.substring(0, 50) + '...');
+                  
+                  if (data.type === 'complete') {
+                    setIsRunning(false);
+                    setCurrentThinking({});
+                    // 将当前响应添加到消息历史
+                    setCurrentResponse(prev => {
+                      setMessages(msgs => [...msgs, {
+                        type: 'assistant',
+                        content: prev,
+                        timestamp: Date.now()
+                      }]);
+                      return [];
+                    });
+                    // 加载更新的文件列表
+                    loadFiles();
+                  } else if (data.type === 'error') {
+                    setError(data.content);
+                    setIsRunning(false);
+                    setCurrentThinking({});
+                  } else if (data.type === 'step_start') {
+                    // 开始新步骤
+                    console.log(`🚀 开始新步骤 [${data.step_type}]`);
                     
-                    return {
+                    // 重置该步骤的思考内容
+                    thinkingContentRef.current[data.step_type] = '';
+                    
+                    setCurrentThinking(prev => ({
+                      ...prev,
+                      [data.step_type]: { content: '', status: 'thinking' }
+                    }));
+                    setCurrentResponse(prev => [...prev, data]);
+                  } else if (data.type === 'thinking_stream') {
+                    // 流式思考内容 - 强制立即更新
+                    console.log(`🧠 收到思考流 [${data.step_type}]:`, `"${data.content}"`);
+                    
+                    const stepType = data.step_type;
+                    
+                    // 使用 ref 来累积内容，避免闭包问题
+                    if (!thinkingContentRef.current[stepType]) {
+                      thinkingContentRef.current[stepType] = '';
+                    }
+                    thinkingContentRef.current[stepType] += data.content;
+                    const accumulatedContent = thinkingContentRef.current[stepType];
+                    
+                    console.log(`📝 累积内容 [${stepType}]:`, accumulatedContent.length, '字符');
+                    console.log('📝 累积内容详情:', accumulatedContent);
+                    
+                    // 更新状态
+                    setCurrentThinking(prev => ({
                       ...prev,
                       [stepType]: {
-                        content: newContent,
+                        content: accumulatedContent,
                         status: 'thinking'
                       }
-                    };
-                  });
-                });
-                
-                // 强制重新渲染
-                setCurrentResponse(prev => {
-                  const updated = [...prev];
-                  const stepIndex = updated.findIndex(item => 
-                    item.type === 'step_start' && item.step_type === stepType
-                  );
-                  if (stepIndex !== -1) {
-                    // 更新现有步骤
-                    updated[stepIndex] = {
-                      ...updated[stepIndex],
-                      content: (updated[stepIndex].content || '') + data.content
-                    };
+                    }));
+                    
+                    // 更新响应内容以包含思考流
+                    setCurrentResponse(prev => {
+                      console.log('🔄 Updating currentResponse, prev:', prev);
+                      const updated = [...prev];
+                      const stepIndex = updated.findIndex(item => 
+                        item.type === 'step_start' && item.step_type === stepType
+                      );
+                      console.log(`Found step index for ${stepType}:`, stepIndex);
+                      if (stepIndex !== -1) {
+                        console.log('🔄 Before update, step:', updated[stepIndex]);
+                        // 更新步骤的思考内容
+                        updated[stepIndex] = {
+                          ...updated[stepIndex],
+                          thinking_content: accumulatedContent
+                        };
+                        console.log('🔄 After update, step:', updated[stepIndex]);
+                        console.log('Updated step thinking_content length:', updated[stepIndex].thinking_content?.length);
+                      } else {
+                        console.log('❌ Could not find step_start item for stepType:', stepType);
+                        console.log('❌ Available items:', prev.map(item => ({ type: item.type, step_type: item.step_type })));
+                      }
+                      console.log('🔄 Final updated array:', updated);
+                      return updated;
+                    });
+                    
+                    // 立即滚动
+                    setTimeout(scrollToBottom, 0);
+                  } else if (data.type === 'step_complete') {
+                    // 步骤完成
+                    const stepType = data.step_type;
+                    const currentThinkingContent = currentThinking[stepType]?.content || '';
+                    
+                    setCurrentThinking(prev => ({
+                      ...prev,
+                      [stepType]: { content: currentThinkingContent, status: 'complete' }
+                    }));
+                    
+                    // 更新响应内容，保留思考过程
+                    setCurrentResponse(prev => {
+                      const updated = [...prev];
+                      const stepIndex = updated.findIndex(item => 
+                        item.type === 'step_start' && item.step_type === stepType
+                      );
+                      if (stepIndex !== -1) {
+                        // 创建完成的步骤，保留思考内容
+                        updated[stepIndex] = { 
+                          ...data, 
+                          type: 'step_complete',
+                          thinking_content: currentThinkingContent // 保存思考内容
+                        };
+                      }
+                      return updated;
+                    });
+                  } else if (data.type === 'file_created') {
+                    // 文件创建通知
+                    loadFiles();
+                    setCurrentResponse(prev => [...prev, data]);
+                  } else if (data.type !== 'heartbeat') {
+                    setCurrentResponse(prev => [...prev, data]);
                   }
-                  return updated;
-                });
-                
-                // 立即滚动
-                setTimeout(scrollToBottom, 0);
-              } else if (data.type === 'step_complete') {
-                // 步骤完成
-                setCurrentThinking(prev => ({
-                  ...prev,
-                  [data.step_type]: { content: data.content, status: 'complete' }
-                }));
-                // 更新响应内容
-                setCurrentResponse(prev => {
-                  const updated = [...prev];
-                  const stepIndex = updated.findIndex(item => 
-                    item.type === 'step_start' && item.step_type === data.step_type
-                  );
-                  if (stepIndex !== -1) {
-                    updated[stepIndex] = { ...data, type: 'step_complete' };
-                  }
-                  return updated;
-                });
-              } else if (data.type === 'file_created') {
-                // 文件创建通知
-                loadFiles();
-                setCurrentResponse(prev => [...prev, data]);
-              } else if (data.type !== 'heartbeat') {
-                setCurrentResponse(prev => [...prev, data]);
+                } catch (e) {
+                  console.error('解析数据失败:', e, line);
+                }
               }
-            } catch (e) {
-              console.error('解析数据失败:', e, line);
             }
           }
         }
@@ -289,6 +355,12 @@ function App() {
   };
 
   const renderAgentStep = (item) => {
+    console.log('🔍 renderAgentStep called with:', item);
+    console.log('🔍 item.type:', item.type);
+    console.log('🔍 item.step_type:', item.step_type);
+    console.log('🔍 item.thinking_content:', item.thinking_content);
+    console.log('🔍 currentThinking state:', currentThinking);
+    
     const getStepIcon = (type, stepType) => {
       const typeMap = {
         'analysis': '📝',
@@ -333,30 +405,40 @@ function App() {
     if (item.type === 'step_start') {
       const stepType = item.step_type;
       const thinkingData = currentThinking[stepType];
-      const stepContent = item.content || thinkingData?.content || '';
+      // 优先使用item中的thinking_content，否则使用currentThinking中的内容
+      const stepContent = item.thinking_content || thinkingData?.content || '';
+      
+      console.log(`🎨 Rendering step_start for ${stepType}:`, {
+        item,
+        thinkingData,
+        stepContent: stepContent.substring(0, 100) + '...',
+        stepContentLength: stepContent.length
+      });
       
       return (
         <div className={`agent-step ${stepType} thinking`}>
           <div className="step-header">
             <span className="step-icon">{getStepIcon(item.type, stepType)}</span>
             <span className="step-title">{getStepTitle(item)}</span>
-            {thinkingData?.status === 'thinking' && (
+            {(thinkingData?.status === 'thinking' || stepContent) && (
               <span className="thinking-indicator">
                 <span className="thinking-text">
                   AI 思考中 ({stepContent.length} 字符)
                 </span>
-                <span className="typing-dots">
-                  <span></span>
-                  <span></span>
-                  <span></span>
-                </span>
+                {thinkingData?.status === 'thinking' && (
+                  <span className="typing-dots">
+                    <span></span>
+                    <span></span>
+                    <span></span>
+                  </span>
+                )}
               </span>
             )}
           </div>
           
-          <div className="step-content thinking-content">
-            <div className="thinking-stream">
-              {stepContent ? (
+          {stepContent && (
+            <div className="step-content thinking-content">
+              <div className="thinking-stream">
                 <div className="streaming-text">
                   <span className="thinking-label">🧠 思考过程:</span>
                   <div className="thought-content">
@@ -368,15 +450,21 @@ function App() {
                     )}
                   </div>
                 </div>
-              ) : (
+              </div>
+            </div>
+          )}
+          
+          {!stepContent && thinkingData?.status === 'thinking' && (
+            <div className="step-content thinking-content">
+              <div className="thinking-stream">
                 <div className="waiting-thought">
                   <span className="waiting-dots">
                     正在深度思考<span>.</span><span>.</span><span>.</span>
                   </span>
                 </div>
-              )}
+              </div>
             </div>
-          </div>
+          )}
         </div>
       );
     }
@@ -388,6 +476,23 @@ function App() {
           <span className="step-title">{getStepTitle(item)}</span>
           {item.type === 'step_complete' && <span className="step-status">✅</span>}
         </div>
+        
+        {/* 显示思考内容（如果有的话） */}
+        {item.thinking_content && (
+          <div className="step-content thinking-content completed-thinking">
+            <div className="thinking-stream">
+              <div className="streaming-text">
+                <span className="thinking-label">🧠 思考过程:</span>
+                <div className="thought-content">
+                  <span className="thinking-text">
+                    {item.thinking_content}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+        
         <div className="step-content">
           {item.type === 'file_created' ? (
             <div className="file-created">

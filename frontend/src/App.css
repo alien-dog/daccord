@@ -521,6 +521,21 @@ body {
   box-shadow: 0 2px 8px rgba(255, 193, 7, 0.1);
 }
 
+/* 已完成的思考内容样式 */
+.completed-thinking {
+  border: 1px solid rgba(40, 167, 69, 0.3);
+  background: rgba(232, 245, 233, 0.8);
+  box-shadow: 0 2px 8px rgba(40, 167, 69, 0.1);
+}
+
+.completed-thinking .thinking-label {
+  color: #28a745;
+}
+
+.completed-thinking .thought-content {
+  color: #155724;
+}
+
 .thinking-stream {
   font-family: inherit;
   min-height: 40px;

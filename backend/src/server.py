@@ -62,43 +62,65 @@ class MoonshotClient:
             "stream": True
         }
 
-        try:
-            response = requests.post(
-                f"{self.base_url}/chat/completions",
-                headers=headers,
-                json=data,
-                stream=True
-            )
-            response.raise_for_status()
-            
-            accumulated_content = ""
-            for line in response.iter_lines():
-                if line:
-                    line_str = line.decode('utf-8')
-                    if line_str.startswith('data: '):
-                        line_data = line_str[6:]
-                        if line_data.strip() == '[DONE]':
-                            break
-                        try:
-                            chunk = json.loads(line_data)
-                            if 'choices' in chunk and len(chunk['choices']) > 0:
-                                delta = chunk['choices'][0].get('delta', {})
-                                if 'content' in delta:
-                                    content = delta['content']
-                                    accumulated_content += content
-                                    # 发送流式思考内容
-                                    send_message(session_id, "thinking_stream", content, step_type=step_type)
-                                    # 确保消息被发送
-                                    yield None
-                        except json.JSONDecodeError:
-                            continue
-            
-            return accumulated_content
-            
-        except Exception as e:
-            print(f"Moonshot API 流式调用失败: {e}")
-            send_message(session_id, "error", f"API调用失败: {str(e)}")
-            return f"API Error: {str(e)}"
+        max_retries = 3
+        retry_delay = 2  # 初始延迟2秒
+        
+        for attempt in range(max_retries):
+            try:
+                response = requests.post(
+                    f"{self.base_url}/chat/completions",
+                    headers=headers,
+                    json=data,
+                    stream=True
+                )
+                
+                if response.status_code == 429:
+                    # 处理速率限制
+                    if attempt < max_retries - 1:
+                        print(f"遇到速率限制，{retry_delay}秒后重试...")
+                        time.sleep(retry_delay)
+                        retry_delay *= 2  # 指数退避
+                        continue
+                    else:
+                        send_message(session_id, "error", "API请求过于频繁，请稍后再试")
+                        return "API Error: 请求过于频繁"
+                
+                response.raise_for_status()
+                
+                accumulated_content = ""
+                for line in response.iter_lines():
+                    if line:
+                        line_str = line.decode('utf-8')
+                        if line_str.startswith('data: '):
+                            line_data = line_str[6:]
+                            if line_data.strip() == '[DONE]':
+                                break
+                            try:
+                                chunk = json.loads(line_data)
+                                if 'choices' in chunk and len(chunk['choices']) > 0:
+                                    delta = chunk['choices'][0].get('delta', {})
+                                    if 'content' in delta:
+                                        content = delta['content']
+                                        accumulated_content += content
+                                        # 发送流式思考内容
+                                        send_message(session_id, "thinking_stream", content, step_type=step_type)
+                                        # 确保消息被发送
+                                        yield None
+                            except json.JSONDecodeError:
+                                continue
+                
+                return accumulated_content
+                
+            except Exception as e:
+                if attempt < max_retries - 1:
+                    print(f"API调用失败，{retry_delay}秒后重试: {e}")
+                    time.sleep(retry_delay)
+                    retry_delay *= 2
+                    continue
+                else:
+                    print(f"Moonshot API 流式调用失败: {e}")
+                    send_message(session_id, "error", f"API调用失败: {str(e)}")
+                    return f"API Error: {str(e)}"
 
     def chat_complete(self, prompt: str, temperature: float = 0.7) -> str:
         """非流式调用 (兼容旧代码)"""
@@ -480,7 +502,9 @@ def run_agent():
 
     return Response(generate(), mimetype='text/event-stream',
                    headers={'Cache-Control': 'no-cache',
-                           'Connection': 'keep-alive'})
+                           'Connection': 'keep-alive',
+                           'Access-Control-Allow-Origin': '*',
+                           'Access-Control-Allow-Headers': 'Content-Type'})
 
 
 @app.route('/api/files/<session_id>', methods=['GET'])
@@ -551,4 +575,4 @@ def delete_session_file(session_id, filename):
 
 
 if __name__ == '__main__':
-    app.run(port=5000, debug=True)
+    app.run(port=5001, debug=True)

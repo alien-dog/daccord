@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>连接测试</title>
+    <meta charset="UTF-8">
+</head>
+<body>
+    <h1>后端连接测试</h1>
+    <button onclick="testConnection()">测试连接</button>
+    <button onclick="testStream()">测试流式输出</button>
+    <div id="result"></div>
+
+    <script>
+        async function testConnection() {
+            const result = document.getElementById('result');
+            result.innerHTML = '正在测试连接...';
+            
+            try {
+                const response = await fetch('/api/create_session', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' }
+                });
+                
+                if (response.ok) {
+                    const data = await response.json();
+                    result.innerHTML = `✅ 连接成功！会话ID: ${data.session_id}`;
+                    window.testSessionId = data.session_id;
+                } else {
+                    result.innerHTML = `❌ 连接失败：${response.status} ${response.statusText}`;
+                }
+            } catch (err) {
+                result.innerHTML = `❌ 连接错误：${err.message}`;
+            }
+        }
+
+        async function testStream() {
+            const result = document.getElementById('result');
+            if (!window.testSessionId) {
+                result.innerHTML = '❌ 请先测试连接获取会话ID';
+                return;
+            }
+
+            result.innerHTML = '正在测试流式输出...<br>';
+            
+            try {
+                const response = await fetch('/api/run_agent', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ 
+                        task: '生成一个简单的Hello World程序',
+                        session_id: window.testSessionId 
+                    })
+                });
+
+                if (!response.ok) {
+                    result.innerHTML += `❌ 请求失败：${response.status} ${response.statusText}`;
+                    return;
+                }
+
+                const reader = response.body.getReader();
+                const decoder = new TextDecoder('utf-8');
+                let buffer = '';
+
+                while (true) {
+                    const { done, value } = await reader.read();
+                    if (done) break;
+
+                    buffer += decoder.decode(value, { stream: true });
+                    const lines = buffer.split('\n\n');
+                    buffer = lines.pop();
+
+                    for (const line of lines) {
+                        if (line.startsWith('data: ')) {
+                            try {
+                                const data = JSON.parse(line.slice(6));
+                                result.innerHTML += `📨 ${data.type}: ${data.content?.substring(0, 100)}...<br>`;
+                                
+                                if (data.type === 'complete' || data.type === 'error') {
+                                    result.innerHTML += '✅ 流式测试完成！<br>';
+                                    return;
+                                }
+                            } catch (e) {
+                                result.innerHTML += `❌ JSON解析错误: ${e.message}<br>`;
+                            }
+                        }
+                    }
+                }
+            } catch (err) {
+                result.innerHTML += `❌ 流式测试错误：${err.message}`;
+            }
+        }
+    </script>
+</body>
+</html>
